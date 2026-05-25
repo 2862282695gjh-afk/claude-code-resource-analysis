@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Claude Code Memory 机制</title>
+<style>
+  :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --dim: #8b949e; --accent: #58a6ff; --green: #3fb950; --orange: #d29922; --red: #f85149; --purple: #bc8cff; --cyan: #39d2c0; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; line-height: 1.7; }
+  .container { max-width: 780px; margin: 0 auto; padding: 2rem 3rem; }
+  h1 { font-size: 1.8rem; margin-bottom: 0.25rem; letter-spacing: -0.02em; }
+  .subtitle { color: var(--dim); margin-bottom: 2.5rem; font-size: 0.9rem; }
+  section { margin-bottom: 3.5rem; }
+  section > h2 { font-size: 1.35rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.6rem; }
+  section > h2 .badge { font-size: 0.65rem; padding: 3px 10px; border-radius: 12px; font-weight: 700; letter-spacing: 0.03em; }
+  h3 { color: var(--accent); font-size: 0.95rem; margin-bottom: 0.5rem; }
+  .badge-green { background: #0d2818; color: var(--green); border: 1px solid #1a4d2e; }
+  .badge-orange { background: #2a1f00; color: var(--orange); border: 1px solid #4a3500; }
+  .badge-red { background: #2d0a0a; color: var(--red); border: 1px solid #5a1a1a; }
+  .badge-purple { background: #1a1530; color: var(--purple); border: 1px solid #302850; }
+  .badge-cyan { background: #0a2520; color: var(--cyan); border: 1px solid #1a4540; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+  .card p { margin-bottom: 0.5rem; }
+  .card p:last-child { margin-bottom: 0; }
+  .card ul { padding-left: 1.5rem; margin-top: 0.5rem; }
+  .card li { margin-bottom: 0.3rem; font-size: 0.9rem; }
+  .note { background: #1a1f2b; border-left: 3px solid var(--orange); padding: 0.6rem 1rem; border-radius: 0 8px 8px 0; margin-bottom: 1.5rem; font-size: 0.85rem; }
+  .note strong { color: var(--orange); }
+  .note.blue { border-left-color: var(--accent); }
+  .note.blue strong { color: var(--accent); }
+  .params { width: 100%; border-collapse: collapse; margin: 0 auto 1.5rem; font-size: 0.85rem; }
+  .params th { background: #1c2128; padding: 0.5rem 0.75rem; text-align: left; color: var(--dim); font-weight: 500; border-bottom: 1px solid var(--border); }
+  .params td { padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--border); }
+  .params td code { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.78rem; color: var(--accent); background: rgba(88,166,255,0.06); padding: 1px 4px; border-radius: 3px; }
+  .cmp { width: 100%; border-collapse: collapse; margin: 0 auto; }
+  .cmp th { background: #1c2128; padding: 0.6rem 0.75rem; text-align: left; font-size: 0.75rem; color: var(--dim); border-bottom: 2px solid var(--border); }
+  .cmp td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); font-size: 0.82rem; }
+  .stack { display: flex; flex-direction: column; gap: 3px; margin-bottom: 1.5rem; }
+  .stack-row { display: flex; align-items: stretch; gap: 3px; }
+  .stack-box { border-radius: 5px; padding: 6px 12px; font-size: 0.78rem; display: flex; align-items: center; justify-content: center; text-align: center; }
+  .stack-box.g { background: rgba(63,185,80,0.12); border: 1px solid rgba(63,185,80,0.25); color: var(--green); }
+  .stack-box.o { background: rgba(210,153,34,0.12); border: 1px solid rgba(210,153,34,0.25); color: var(--orange); }
+  .stack-box.r { background: rgba(248,81,73,0.12); border: 1px solid rgba(248,81,73,0.25); color: var(--red); }
+  .stack-box.a { background: rgba(88,166,255,0.12); border: 1px solid rgba(88,166,255,0.25); color: var(--accent); }
+  .stack-box.p { background: rgba(188,140,255,0.12); border: 1px solid rgba(188,140,255,0.25); color: var(--purple); }
+  .stack-box.dim { background: rgba(139,148,158,0.08); border: 1px solid rgba(139,148,158,0.15); color: var(--dim); }
+  .stack-label { font-size: 0.65rem; color: var(--dim); text-align: center; margin-bottom: 2px; }
+  .flow-arrow { color: var(--dim); font-size: 0.7rem; flex-shrink: 0; }
+  .layer-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; margin-bottom: 2.5rem; }
+  .layer-nav a { display: block; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; text-decoration: none; color: var(--text); transition: border-color 0.2s, transform 0.15s; }
+  .layer-nav a:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .layer-nav .num { font-size: 1.3rem; font-weight: 700; }
+  .layer-nav .l1 .num { color: var(--green); }
+  .layer-nav .l2 .num { color: var(--purple); }
+  .layer-nav .l3 .num { color: var(--cyan); }
+  .layer-nav .label { font-size: 0.95rem; font-weight: 600; }
+  .layer-nav .desc { color: var(--dim); font-size: 0.78rem; margin-top: 0.15rem; }
+  /* Code blocks */
+  .code-block { background: #0a0e14; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 1.5rem; }
+  .code-header { background: #1c2128; padding: 0.35rem 0.75rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .code-header .lang { color: var(--dim); font-size: 0.68rem; }
+  .code-header .loc { color: var(--dim); font-size: 0.68rem; font-family: 'SF Mono', Menlo, Consolas, monospace; }
+  .code-content { padding: 0.7rem 1rem; overflow-x: auto; }
+  .code-content pre { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.68rem; line-height: 1.55; margin: 0; white-space: pre-wrap; word-break: break-all; }
+  .cc { color: var(--dim); font-style: italic; }
+  .ck { color: var(--purple); }
+  .cf { color: var(--green); }
+  .cs { color: var(--orange); }
+  .ct { color: var(--accent); }
+  .cn { color: #79c0ff; }
+  .ch { background: rgba(88,166,255,0.08); display: block; margin: 0 -1rem; padding: 0 1rem; border-left: 3px solid var(--accent); }
+  .src { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.7rem; color: var(--purple); margin-bottom: 0.5rem; opacity: 0.7; }
+  footer { text-align: center; color: var(--dim); font-size: 0.75rem; margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--border); }
+  /* Mermaid */
+  .mermaid-wrap { max-width: 88%; margin: 0 auto 1.5rem; background: #ffffff; border: 1px solid #e1e4e8; border-radius: 10px; padding: 0.85rem; overflow-x: auto; }
+  .mermaid-wrap.wide { max-width: 95%; }
+  .mermaid-caption { font-size: 0.75rem; color: #586069; text-align: center; margin-top: 0.5rem; }
+  /* Collapsible */
+  details.diag { margin: 0 auto 1.5rem; max-width: 88%; }
+  details.diag.wide { max-width: 95%; }
+  details.diag > summary { cursor: pointer; font-size: 0.78rem; color: var(--dim); padding: 0.45rem 0.75rem; background: var(--card); border: 1px solid var(--border); border-radius: 8px; list-style: none; display: flex; align-items: center; gap: 0.4rem; user-select: none; transition: color 0.15s; }
+  details.diag > summary::-webkit-details-marker { display: none; }
+  details.diag > summary::before { content: '\25BE '; font-size: 0.7rem; }
+  details.diag:not([open]) > summary::before { content: '\25B8 '; }
+  details.diag > summary:hover { color: var(--accent); }
+  details.diag > .mermaid-wrap { max-width: 100%; margin: 4px 0 0; border-radius: 10px; }
+  details.diag > .diagram { max-width: 100%; margin: 4px 0 0; }
+  .diagram { background: #080b10; border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem; margin: 0 auto 1.5rem; max-width: 88%; overflow-x: auto; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({startOnLoad:true,theme:'default',themeVariables:{fontSize:'14px'},flowchart:{curve:'basis',padding:15}});</script>
+</head>
+<body>
+<div class="container">
+
+<h1>Claude Code Memory 机制</h1>
+<p class="subtitle">源码路径 source/src/memdir/ + services/extractMemories/ &middot; 基于实际代码逆向分析 &middot; 2026-05</p>
+
+<!-- ===== OVERVIEW ===== -->
+<section>
+<h2>三个独立的记忆子系统</h2>
+<div class="card">
+  <p>Claude Code 有三个独立的记忆系统，各有不同用途和生命周期：</p>
+  <ul>
+    <li><strong>Auto Memory</strong> — 跨会话持久化，存储用户偏好、项目背景、外部指针等不可从代码推导的信息</li>
+    <li><strong>Session Memory</strong> — 单次会话内的运行笔记，主要服务于 L2 自动压缩（零成本摘要源）</li>
+    <li><strong>Agent Memory</strong> — 子 agent（Task tool spawn）的隔离记忆空间</li>
+  </ul>
+</div>
+
+<div class="mermaid-wrap wide">
+<pre class="mermaid">
+flowchart LR
+    subgraph 对话
+        U["用户消息"] --> M["主 Agent"]
+    end
+
+    subgraph 记忆写入
+        M -->|"对话结束"| E["extractMemories<br/>后台 forked agent"]
+        E -->|"写 .md 文件"| A["Auto Memory<br/>~/.claude/projects/.../memory/"]
+        M -->|"周期性"| S["Session Memory<br/>~/.claude/session-memory/"]
+    end
+
+    subgraph 记忆读取
+        A -->|"MEMORY.md 注入<br/>系统 prompt"| N["下次对话<br/>主 Agent"]
+    end
+
+    M -->|"子 agent"| AG["Agent Memory<br/>agent-memory/"]
+
+    style A fill:#e8f5e9,stroke:#4caf50,color:#333
+    style S fill:#ede7f6,stroke:#7e57c2,color:#333
+    style AG fill:#e0f2f1,stroke:#26a69a,color:#333
+    style E fill:#fff3e0,stroke:#ff9800,color:#333
+    style M fill:#e3f2fd,stroke:#2196f3,color:#333
+    style N fill:#e3f2fd,stroke:#2196f3,color:#333
+</pre>
+<div class="mermaid-caption">三个记忆子系统的读写路径</div>
+</div>
+
+<div class="layer-nav">
+  <a href="#auto" class="l1"><div class="num">Auto</div><div class="label">持久记忆</div><div class="desc">跨会话，文件系统存储</div></a>
+  <a href="#session" class="l2"><div class="num">Session</div><div class="label">会话记忆</div><div class="desc">单次会话，压缩辅助</div></a>
+  <a href="#agent" class="l3"><div class="num">Agent</div><div class="label">代理记忆</div><div class="desc">子 agent 隔离空间</div></a>
+</div>
+</section>
+
+<!-- ===== AUTO MEMORY ===== -->
+<section id="auto">
+<h2><span class="badge badge-green">AUTO MEMORY</span> 跨会话持久记忆</h2>
+
+<div class="card">
+  <p><strong>存储位置:</strong> <code>~/.claude/projects/&lt;sanitized-git-root&gt;/memory/</code></p>
+  <p><strong>启用条件:</strong> 默认开启。可通过 <code>CLAUDE_CODE_DISABLE_AUTO_MEMORY=1</code> 或 <code>settings.json</code> 的 <code>autoMemoryEnabled: false</code> 关闭。</p>
+  <p><strong>写入时机:</strong> 两种写入路径（互斥）：</p>
+  <ul>
+    <li><strong>主 Agent 直接写</strong> — 用户说"记住这个"，主 agent 用 Write/Edit 工具直接写 .md 文件</li>
+    <li><strong>后台提取 Agent</strong> — 对话结束后，forked agent 分析对话内容自动提取记忆</li>
+  </ul>
+  <p><strong>读取时机:</strong> 每次对话开始，<code>MEMORY.md</code> 索引文件全文注入系统 prompt。</p>
+</div>
+
+<!-- 存储路径解析 -->
+<h3>存储路径怎么算出来的</h3>
+<div class="src">memdir/paths.ts:223 &mdash; 路径解析优先级</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">paths.ts</span></div>
+  <div class="code-content"><pre><span class="cc">// 优先级链（第一个命中的生效）：</span>
+<span class="cc">// 1. CLAUDE_COWORK_MEMORY_PATH_OVERRIDE 环境变量（Cowork/SDK 用）</span>
+<span class="cc">// 2. settings.json 的 autoMemoryDirectory（仅 policy/local/user，不含 projectSettings）</span>
+<span class="cc">// 3. ~/.claude/projects/&lt;sanitized-git-root&gt;/memory/</span>
+
+<span class="ck">export const</span> <span class="cf">getAutoMemPath</span> = <span class="cf">memoize</span>((): string => {
+  <span class="ck">const</span> override = <span class="cf">getAutoMemPathOverride</span>() ?? <span class="cf">getAutoMemPathSetting</span>();
+  <span class="ck">if</span> (override) <span class="ck">return</span> override;
+
+<span class="ch">  <span class="cc">// 默认路径：基于 canonical git root（worktree 共享同一个目录）</span></span>
+  <span class="ck">const</span> projectsDir = <span class="cf">join</span>(<span class="cf">getMemoryBaseDir</span>(), <span class="cs">'projects'</span>);
+  <span class="ck">return</span> (
+    <span class="cf">join</span>(projectsDir, <span class="cf">sanitizePath</span>(<span class="cf">getAutoMemBase</span>()), <span class="cs">'memory'</span>) + sep
+  ).<span class="cf">normalize</span>(<span class="cs">'NFC'</span>);
+});</pre></div>
+</div>
+
+<div class="stack">
+  <div class="stack-label">路径解析示例</div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:1.2;">你的项目在 <code>/Users/alice/my-app</code></div>
+    <div class="flow-arrow">&rarr;</div>
+    <div class="stack-box g" style="flex:1.8;">~/.claude/projects/-Users-alice-my-app/memory/</div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:1.2;">同一 repo 的 worktree</div>
+    <div class="flow-arrow">&rarr;</div>
+    <div class="stack-box g" style="flex:1.8;">共享同一个 memory/ 目录（基于 canonical git root）</div>
+  </div>
+</div>
+
+<!-- 四类记忆 -->
+<h3>四类记忆 Taxonomy</h3>
+<div class="src">memdir/memoryTypes.ts &mdash; 只有这四类，覆盖所有场景</div>
+
+<table class="params">
+  <tr><th>类型</th><th>存什么</th><th>核心区分</th></tr>
+  <tr><td><code>user</code></td><td>用户角色、偏好、知识背景</td><td>帮模型调整沟通方式和解释深度</td></tr>
+  <tr><td><code>feedback</code></td><td>用户的纠正或确认</td><td>避免重复犯错，也记住被验证的做法</td></tr>
+  <tr><td><code>project</code></td><td>进行中的工作、决策背景</td><td>代码/git 推导不出来的上下文</td></tr>
+  <tr><td><code>reference</code></td><td>外部系统指针</td><td>Linear 项目、Grafana 面板、Slack 频道</td></tr>
+</table>
+
+<div class="note blue">
+  <strong>核心原则：</strong>只存<strong>不可从当前项目状态推导</strong>的信息。代码模式、架构、git 历史、文件结构都不存 &mdash; 这些可以通过 grep/git/Read 实时获取。存了反而会过时。
+</div>
+
+<!-- 文件结构 -->
+<h3>文件结构：双步保存</h3>
+
+<div class="diagram">
+<div class="stack-label">记忆文件系统布局</div>
+<div class="stack">
+  <div class="stack-row"><div class="stack-box a" style="flex:1;">~/.claude/projects/-Users-alice-my-app/memory/</div></div>
+  <div class="stack-row"><div class="stack-box g" style="flex:0.05;">├</div><div class="stack-box g" style="flex:0.95;justify-content:flex-start;">MEMORY.md &mdash; 索引（&le;200行，&le;25KB，全文注入系统 prompt）</div></div>
+  <div class="stack-row"><div class="stack-box g" style="flex:0.05;">├</div><div class="stack-box g" style="flex:0.95;justify-content:flex-start;">user_role.md &mdash; 用户画像</div></div>
+  <div class="stack-row"><div class="stack-box g" style="flex:0.05;">├</div><div class="stack-box g" style="flex:0.95;justify-content:flex-start;">feedback_testing.md &mdash; 测试偏好</div></div>
+  <div class="stack-row"><div class="stack-box g" style="flex:0.05;">├</div><div class="stack-box g" style="flex:0.95;justify-content:flex-start;">project_auth_rewrite.md &mdash; 项目背景</div></div>
+  <div class="stack-row"><div class="stack-box g" style="flex:0.05;">└</div><div class="stack-box g" style="flex:0.95;justify-content:flex-start;">reference_dashboards.md &mdash; 外部系统指针</div></div>
+</div>
+</div>
+
+<div class="src">memoryTypes.ts &mdash; frontmatter 格式</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">记忆文件格式</span><span class="loc">*.md</span></div>
+  <div class="code-content"><pre><span class="cc">---</span>
+<span class="ck">name:</span> user-role
+<span class="ck">description:</span> 用户是高级后端工程师，熟悉 Go，React 是新接触
+<span class="ck">type:</span> user
+<span class="cc">---</span>
+
+用户有十年 Go 经验，第一次接触这个项目的 React 前端。
+<span class="cc">// 前端解释应该用后端类比来帮助理解</span></pre></div>
+</div>
+
+<div class="src">MEMORY.md 索引格式（无 frontmatter，纯 markdown 列表）</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">索引文件</span><span class="loc">MEMORY.md</span></div>
+  <div class="code-content"><pre><span class="cc"># Project Memory</span>
+
+- [User Profile](user_role.md) &mdash; 用户角色和技术背景
+- [Testing Preferences](feedback_testing.md) &mdash; 测试策略偏好
+- [Auth Rewrite Context](project_auth_rewrite.md) &mdash; 认证中间件重写背景
+- [External Dashboards](reference_dashboards.md) &mdash; Grafana 和 Linear 指针</pre></div>
+</div>
+
+<!-- 注入方式 -->
+<h3>怎么注入到对话中？</h3>
+<div class="src">memdir/memdir.ts:419 &mdash; 系统prompt注入入口</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">memdir.ts</span></div>
+  <div class="code-content"><pre><span class="ck">export async function</span> <span class="cf">loadMemoryPrompt</span>(): Promise&lt;string | null&gt; {
+  <span class="ck">const</span> autoEnabled = <span class="cf">isAutoMemoryEnabled</span>();
+  <span class="ck">if</span> (!autoEnabled) <span class="ck">return null</span>;
+
+  <span class="ck">const</span> autoDir = <span class="cf">getAutoMemPath</span>();
+  <span class="ck">await</span> <span class="cf">ensureMemoryDirExists</span>(autoDir);  <span class="cc">// 保证目录存在</span>
+
+  <span class="cc">// 构建包含行为指令 + MEMORY.md 内容的完整 prompt</span>
+  <span class="ck">return</span> <span class="cf">buildMemoryLines</span>(
+    <span class="cs">'auto memory'</span>, autoDir, extraGuidelines, skipIndex
+  ).<span class="cf">join</span>(<span class="cs">'\n'</span>);
+}</pre></div>
+</div>
+
+<div class="card">
+  <h3>注入的是什么？不只是 MEMORY.md 内容</h3>
+  <p><code>buildMemoryLines()</code> 会构建一整段 prompt，包含：</p>
+  <ul>
+    <li>行为指令（四类记忆说明 + 不存什么 + 何时读取）</li>
+    <li><strong>MEMORY.md 全文</strong>（截断到 200 行 / 25KB）</li>
+    <li>"搜索历史上下文"指引（如果启用了 <code>tengu_coral_fern</code>）</li>
+    <li>"推荐前验证"提醒（记忆可能过时，推荐前先检查文件/函数是否还存在）</li>
+  </ul>
+</div>
+
+<!-- 提取流程 -->
+<h3>后台提取流程：extractMemories</h3>
+
+<div class="mermaid-wrap">
+<pre class="mermaid">
+sequenceDiagram
+    participant M as 主 Agent 对话
+    participant H as stopHooks
+    participant E as extractMemories
+    participant F as Forked Agent
+    participant FS as 文件系统
+
+    M->>H: 对话结束（模型最终回复，无工具调用）
+    H->>E: 触发提取
+
+    E->>E: 主 Agent 写了记忆文件？
+    alt 主 Agent 已写
+        E->>E: 跳过，推进 cursor
+    else 主 Agent 没写
+        E->>E: 检查节流（每 N 轮跑一次）
+        E->>FS: scanMemoryFiles() 获取已有记忆清单
+        E->>F: runForkedAgent（共享 prompt cache）
+        Note over F: 工具权限：Read/Grep/Glob 全放开<br/>Edit/Write 仅限 memory 目录<br/>Bash 只读<br/>最多 5 个 turn
+        F->>FS: Turn 1: 并行 Read 所有可能更新的文件
+        F->>FS: Turn 2: 并行 Write/Edit 更新记忆
+        F-->>E: 返回写入的文件路径
+        E->>E: 推进 cursor 到最后一条消息
+    end
+</pre>
+<div class="mermaid-caption">Auto Memory 提取流程（对话结束后的后台 forked agent）</div>
+</div>
+
+<div class="src">extractMemories.ts:329 &mdash; 核心提取逻辑</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">extractMemories.ts</span></div>
+  <div class="code-content"><pre><span class="ck">async function</span> <span class="cf">runExtraction</span>({ context, appendSystemMessage }) {
+  <span class="ck">const</span> newMessageCount = <span class="cf">countModelVisibleMessagesSince</span>(
+    messages, lastMemoryMessageUuid
+  );
+
+  <span class="cc">// 互斥：主 agent 写了记忆 → 跳过 forked agent</span>
+<span class="ch">  <span class="ck">if</span> (<span class="cf">hasMemoryWritesSince</span>(messages, lastMemoryMessageUuid)) {</span>
+<span class="ch">    lastMemoryMessageUuid = messages.at(-<span class="cn">-1</span>)?.uuid;</span>
+    <span class="ck">return</span>;  <span class="cc">// 主 agent 已处理，跳过</span>
+  }
+
+  <span class="cc">// 节流：每 N 轮才跑一次（GrowthBook tengu_bramble_lintel 控制）</span>
+  turnsSinceLastExtraction++;
+  <span class="ck">if</span> (turnsSinceLastExtraction < throttleThreshold) <span class="ck">return</span>;
+  turnsSinceLastExtraction = <span class="cn">0</span>;
+
+  <span class="cc">// 预注入已有记忆清单（省掉 agent 一轮 ls）</span>
+  <span class="ck">const</span> existingMemories = <span class="cf">formatMemoryManifest</span>(
+    <span class="ck">await</span> <span class="cf">scanMemoryFiles</span>(memoryDir, abortSignal)
+  );
+
+  <span class="cc">// fork agent，共享 prompt cache</span>
+  <span class="ck">const</span> result = <span class="ck">await</span> <span class="cf">runForkedAgent</span>({
+    promptMessages: [<span class="cf">createUserMessage</span>({ content: userPrompt })],
+    cacheSafeParams,
+    canUseTool: <span class="cf">createAutoMemCanUseTool</span>(memoryDir),
+    querySource: <span class="cs">'extract_memories'</span>,
+    forkLabel: <span class="cs">'extract_memories'</span>,
+    maxTurns: <span class="cn">5</span>,  <span class="cc">// 硬上限，防止验证死循环</span>
+  });
+}</pre></div>
+</div>
+
+<!-- 不存什么 -->
+<h3>什么不该存为记忆</h3>
+<div class="src">memoryTypes.ts:183 &mdash; 排除清单</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">排除规则</span><span class="loc">memoryTypes.ts</span></div>
+  <div class="code-content"><pre><span class="cc">## What NOT to save in memory</span>
+
+- 代码模式、约定、架构、文件路径或项目结构 &mdash; 可以从当前项目状态推导
+- Git 历史、最近更改、谁改了什么 &mdash; <span class="ct">git log</span> / <span class="ct">git blame</span> 是权威来源
+- 调试方案或修复方法 &mdash; 修复在代码里，上下文在 commit message 里
+- CLAUDE.md 文件里已有的内容
+- 临时性任务细节：进行中的工作、临时状态、当前对话上下文
+
+<span class="cc">// 即使用户明确要求保存，这些排除规则仍然适用</span>
+<span class="cc">// 如果用户要求保存 PR 列表 → 问他们"什么是意外或非显而易见的？"</span></pre></div>
+</div>
+
+<!-- Freshness -->
+<h3>记忆新鲜度追踪</h3>
+<div class="src">memdir/memoryAge.ts &mdash; 超过 1 天的记忆自动标注</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">memoryAge.ts</span></div>
+  <div class="code-content"><pre><span class="ck">export function</span> <span class="cf">memoryFreshnessText</span>(mtimeMs: number): string {
+  <span class="ck">const</span> d = <span class="cf">memoryAgeDays</span>(mtimeMs);
+  <span class="ck">if</span> (d <= <span class="cn">1</span>) <span class="ck">return</span> <span class="cs">''</span>;  <span class="cc">// 1 天内的记忆不警告</span>
+  <span class="ck">return</span> <span class="cs">`This memory is ${d} days old. `</span> +
+    <span class="cs">'Memories are point-in-time observations, not live state — '</span> +
+    <span class="cs">'claims about code behavior or file:line citations may be outdated. '</span> +
+    <span class="cs">'Verify against current code before asserting as fact.'</span>;
+}</pre></div>
+</div>
+
+<div class="note">
+  <strong>设计意图:</strong> 模型容易把记忆里的 file:line 引用当事实说出来。新鲜度标注提醒模型"这是 N 天前的快照，可能已经变了"，减少过时信息被当作事实传播。
+</div>
+</section>
+
+<!-- ===== SESSION MEMORY ===== -->
+<section id="session">
+<h2><span class="badge badge-purple">SESSION MEMORY</span> 会话记忆（L2 压缩辅助）</h2>
+
+<div class="card">
+  <p><strong>存储位置:</strong> <code>~/.claude/session-memory/&lt;session-id&gt;.md</code></p>
+  <p><strong>生命周期:</strong> 单次会话。会话结束即失效。</p>
+  <p><strong>核心用途:</strong> 为 L2 自动压缩提供<strong>零 API 成本</strong>的摘要源。压缩时用 Session Memory 文件内容直接作为摘要，跳过 LLM 流式生成。</p>
+  <p><strong>更新方式:</strong> 也是后台 forked agent，周期性地从对话中提取关键信息写入 SM 文件。</p>
+</div>
+
+<div class="mermaid-wrap">
+<pre class="mermaid">
+flowchart LR
+    subgraph 对话进行中
+        A["对话消息流"] -->|"周期性"| SM["Session Memory<br/>后台 agent 更新"]
+    end
+
+    subgraph L2 压缩触发时
+        T{"token &ge; 阈值?"} -->|是| P{"SM 文件存在?"}
+        P -->|是| Z["零 API 成本<br/>直接用 SM 文件作为摘要"]
+        P -->|否| L["Legacy 路径<br/>LLM 流式生成摘要"]
+    end
+
+    SM --> P
+
+    style SM fill:#ede7f6,stroke:#7e57c2,color:#333
+    style Z fill:#e8f5e9,stroke:#4caf50,color:#333
+    style L fill:#fff3e0,stroke:#ff9800,color:#333
+</pre>
+<div class="mermaid-caption">Session Memory 在 L2 压缩中的角色</div>
+</div>
+
+<div class="note blue">
+  <strong>和 Auto Memory 的区别:</strong> Auto Memory 跨会话持久，存的是用户/项目/反馈等长期信息。Session Memory 只在当前会话有效，存的是"这轮对话做了什么"的运行笔记。前者是给未来对话看的，后者是给当前会话的压缩机制看的。
+</div>
+</section>
+
+<!-- ===== AGENT MEMORY ===== -->
+<section id="agent">
+<h2><span class="badge badge-cyan">AGENT MEMORY</span> 代理记忆（子 agent 隔离）</h2>
+
+<div class="card">
+  <p><strong>存储位置:</strong> <code>agent-memory/</code> 子目录（在项目目录或配置目录下）</p>
+  <p><strong>用途:</strong> 当主 agent 通过 Task tool spawn 子 agent 时，子 agent 有自己的记忆空间，与主 agent 的 Auto Memory 隔离。</p>
+  <p><strong>结构:</strong> 和 Auto Memory 相同的 frontmatter 格式 + MEMORY.md 索引，但目录独立。</p>
+</div>
+
+<div class="stack">
+  <div class="stack-label">记忆空间隔离</div>
+  <div class="stack-row"><div class="stack-box a" style="flex:1;">主 Agent &rarr; ~/.claude/projects/.../memory/ (Auto Memory)</div></div>
+  <div class="stack-row"><div class="stack-box p" style="flex:1;">子 Agent A &rarr; agent-memory/agent-a/ (独立空间)</div></div>
+  <div class="stack-row"><div class="stack-box p" style="flex:1;">子 Agent B &rarr; agent-memory/agent-b/ (独立空间)</div></div>
+</div>
+</section>
+
+<!-- ===== MEMORY IN SYSTEM PROMPT ===== -->
+<section>
+<h2>记忆在系统 Prompt 中的位置</h2>
+<div class="card">
+  <p>系统 prompt 由多个 section 组成，Memory 是其中一个 section，在 CLAUDE.md 之后、工具声明之前注入：</p>
+</div>
+
+<div class="diagram">
+<div class="stack">
+  <div class="stack-label">系统 Prompt 结构（简化）</div>
+  <div class="stack-row"><div class="stack-box dim" style="flex:1;">System Prompt（行为指令、安全规则、工具列表...）</div></div>
+  <div class="stack-row"><div class="stack-box dim" style="flex:1;">CLAUDE.md（全局 + 项目级配置文件）</div></div>
+  <div class="stack-row"><div class="stack-box g" style="flex:1;"><strong>Memory Section</strong> &mdash; 行为指令 + MEMORY.md 全文（&le;200行）</div></div>
+  <div class="stack-row"><div class="stack-box dim" style="flex:1;">User Context（当前时间、工作目录、环境信息...）</div></div>
+  <div class="stack-row"><div class="stack-box dim" style="flex:1;">对话消息（user &harr; assistant）</div></div>
+</div>
+</div>
+
+<div class="note">
+  <strong>缓存友好:</strong> Memory Section 是系统 prompt 的一部分，会被 prompt cache 缓存。只要 MEMORY.md 没变，这段内容的 KV 向量在服务端缓存着，每次请求省下大量 token。
+</div>
+</section>
+
+<!-- ===== MEMORY FILE DETECTION ===== -->
+<section>
+<h2>记忆文件检测（UI 层）</h2>
+<div class="card">
+  <p>Claude Code 的 UI 会自动检测对记忆文件的操作，并在消息流中折叠显示：</p>
+  <ul>
+    <li><strong>Auto Memory 文件</strong>（<code>memory/*.md</code>）&mdash; 工具调用结果折叠为摘要</li>
+    <li><strong>Session Memory 文件</strong>（<code>session-memory/*.md</code>）&mdash; 同上</li>
+    <li><strong>Agent Memory 文件</strong>（<code>agent-memory/</code>）&mdash; 同上</li>
+    <li><strong>记忆目录搜索</strong>（Grep/Glob 操作 memory 目录）&mdash; 也折叠</li>
+  </ul>
+  <p>这通过 <code>memoryFileDetection.ts</code> 中的路径匹配实现，确保记忆操作不会在对话流中占据大量视觉空间。</p>
+</div>
+</section>
+
+<!-- ===== COMPARISON ===== -->
+<section>
+<h2>三个子系统对比</h2>
+<table class="cmp">
+  <tr><th style="width:18%"></th><th style="width:30%; color:var(--green);">Auto Memory</th><th style="width:26%; color:var(--purple);">Session Memory</th><th style="width:26%; color:var(--cyan);">Agent Memory</th></tr>
+  <tr><td><strong>生命周期</strong></td><td>跨会话持久</td><td>单次会话</td><td>子 agent 生命周期</td></tr>
+  <tr><td><strong>存储位置</strong></td><td><code>~/.claude/projects/.../memory/</code></td><td><code>~/.claude/session-memory/</code></td><td><code>agent-memory/</code></td></tr>
+  <tr><td><strong>写入方式</strong></td><td>主 agent 直接写 + 后台提取</td><td>后台 agent 周期性更新</td><td>子 agent 自行写入</td></tr>
+  <tr><td><strong>读取方式</strong></td><td>MEMORY.md 注入系统 prompt</td><td>L2 压缩时读取</td><td>子 agent 的系统 prompt</td></tr>
+  <tr><td><strong>内容类型</strong></td><td>user/feedback/project/reference</td><td>对话运行笔记</td><td>同 Auto Memory</td></tr>
+  <tr><td><strong>与压缩关系</strong></td><td>无关（独立持久化）</td><td>核心：L2 零成本路径</td><td>无关</td></tr>
+  <tr><td><strong>与 prompt cache</strong></td><td>MEMORY.md 变化会打破缓存</td><td>无影响</td><td>无影响</td></tr>
+</table>
+</section>
+
+<footer>
+  Claude Code Memory Mechanisms &mdash; Source Code Analysis<br>
+  基于实际源码 memdir/ + services/extractMemories/ 分析 &mdash; 2026-05
+</footer>
+
+</div>
+<script>
+document.querySelectorAll('.mermaid-wrap, .diagram').forEach(el => {
+  const cap = el.querySelector('.mermaid-caption, .stack-label');
+  const text = cap ? cap.textContent.trim() : '图表';
+  if (cap) cap.style.display = 'none';
+  const d = document.createElement('details');
+  d.open = true;
+  d.className = 'diag' + (el.classList.contains('wide') ? ' wide' : '');
+  const s = document.createElement('summary');
+  s.textContent = text;
+  el.parentNode.insertBefore(d, el);
+  d.appendChild(s);
+  d.appendChild(el);
+});
+</script>
+</body>
+</html>

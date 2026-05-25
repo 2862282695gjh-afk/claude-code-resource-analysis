@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Claude Code 三层压缩机制</title>
+<style>
+  :root { --bg: #0d1117; --card: #161b22; --border: #30363d; --text: #e6edf3; --dim: #8b949e; --accent: #58a6ff; --green: #3fb950; --orange: #d29922; --red: #f85149; --purple: #bc8cff; --cyan: #39d2c0; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; line-height: 1.7; }
+  .container { max-width: 780px; margin: 0 auto; padding: 2rem 3rem; }
+  h1 { font-size: 1.8rem; margin-bottom: 0.25rem; letter-spacing: -0.02em; }
+  .subtitle { color: var(--dim); margin-bottom: 2.5rem; font-size: 0.9rem; }
+  section { margin-bottom: 3.5rem; }
+  section > h2 { font-size: 1.35rem; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.6rem; }
+  section > h2 .badge { font-size: 0.65rem; padding: 3px 10px; border-radius: 12px; font-weight: 700; letter-spacing: 0.03em; }
+  h3 { color: var(--accent); font-size: 0.95rem; margin-bottom: 0.5rem; }
+  .badge-green { background: #0d2818; color: var(--green); border: 1px solid #1a4d2e; }
+  .badge-orange { background: #2a1f00; color: var(--orange); border: 1px solid #4a3500; }
+  .badge-red { background: #2d0a0a; color: var(--red); border: 1px solid #5a1a1a; }
+  .badge-purple { background: #1a1530; color: var(--purple); border: 1px solid #302850; }
+  .badge-cyan { background: #0a2520; color: var(--cyan); border: 1px solid #1a4540; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.5rem; }
+  .card p { margin-bottom: 0.5rem; }
+  .card p:last-child { margin-bottom: 0; }
+  .card ul { padding-left: 1.5rem; margin-top: 0.5rem; }
+  .card li { margin-bottom: 0.3rem; font-size: 0.9rem; }
+  .diagram { background: #080b10; border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem; margin: 0 auto 1.5rem; max-width: 88%; overflow-x: auto; }
+  .timeline { display: flex; flex-direction: column; gap: 0; position: relative; padding-left: 28px; }
+  .timeline::before { content: ''; position: absolute; left: 10px; top: 0; bottom: 0; width: 2px; background: var(--border); }
+  .tl-item { position: relative; padding: 0.5rem 0 0.75rem 0.75rem; }
+  .tl-item::before { content: ''; position: absolute; left: -22px; top: 10px; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--border); background: var(--bg); z-index: 1; }
+  .tl-item.active::before { border-color: var(--accent); background: var(--accent); }
+  .tl-item.done::before { border-color: var(--green); background: var(--green); }
+  .tl-item.warn::before { border-color: var(--orange); background: var(--orange); }
+  .tl-item.error::before { border-color: var(--red); background: var(--red); }
+  .tl-title { font-weight: 600; font-size: 0.9rem; }
+  .tl-desc { color: var(--dim); font-size: 0.8rem; margin-top: 2px; }
+  .tl-duration { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.7rem; color: var(--purple); margin-top: 2px; }
+  .tl-group { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--dim); margin-bottom: 0.25rem; padding-left: 0.75rem; }
+  .stack { display: flex; flex-direction: column; gap: 3px; margin-bottom: 1.5rem; }
+  .stack-row { display: flex; align-items: stretch; gap: 3px; }
+  .stack-box { border-radius: 5px; padding: 6px 12px; font-size: 0.78rem; display: flex; align-items: center; justify-content: center; text-align: center; }
+  .stack-box.g { background: rgba(63,185,80,0.12); border: 1px solid rgba(63,185,80,0.25); color: var(--green); }
+  .stack-box.o { background: rgba(210,153,34,0.12); border: 1px solid rgba(210,153,34,0.25); color: var(--orange); }
+  .stack-box.r { background: rgba(248,81,73,0.12); border: 1px solid rgba(248,81,73,0.25); color: var(--red); }
+  .stack-box.a { background: rgba(88,166,255,0.12); border: 1px solid rgba(88,166,255,0.25); color: var(--accent); }
+  .stack-box.dim { background: rgba(139,148,158,0.08); border: 1px solid rgba(139,148,158,0.15); color: var(--dim); }
+  .stack-label { font-size: 0.65rem; color: var(--dim); text-align: center; margin-bottom: 2px; }
+  .flow-row { display: flex; align-items: center; gap: 8px; }
+  .flow-arrow { color: var(--dim); font-size: 0.7rem; flex-shrink: 0; }
+  .params { width: 100%; border-collapse: collapse; margin: 0 auto 1.5rem; font-size: 0.85rem; }
+  .params th { background: #1c2128; padding: 0.5rem 0.75rem; text-align: left; color: var(--dim); font-weight: 500; border-bottom: 1px solid var(--border); }
+  .params td { padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--border); }
+  .params td code { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.78rem; color: var(--accent); background: rgba(88,166,255,0.06); padding: 1px 4px; border-radius: 3px; }
+  .note { background: #1a1f2b; border-left: 3px solid var(--orange); padding: 0.6rem 1rem; border-radius: 0 8px 8px 0; margin-bottom: 1.5rem; font-size: 0.85rem; }
+  .note strong { color: var(--orange); }
+  .note.blue { border-left-color: var(--accent); }
+  .note.blue strong { color: var(--accent); }
+  .progress-mock { background: #1c2128; border-radius: 6px; padding: 10px 14px; font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.78rem; display: flex; align-items: center; gap: 10px; margin: 0.75rem 0; }
+  .progress-bar { flex: 1; height: 6px; background: #21262d; border-radius: 3px; overflow: hidden; }
+  .progress-fill { height: 100%; border-radius: 3px; }
+  .progress-fill.o { background: linear-gradient(90deg, var(--orange), #e8b230); }
+  .layer-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.75rem; margin-bottom: 2.5rem; }
+  .layer-nav a { display: block; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 0.85rem; text-decoration: none; color: var(--text); transition: border-color 0.2s, transform 0.15s; }
+  .layer-nav a:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .layer-nav .num { font-size: 1.5rem; font-weight: 700; }
+  .layer-nav .l1 .num { color: var(--green); }
+  .layer-nav .l2 .num { color: var(--orange); }
+  .layer-nav .l3 .num { color: var(--red); }
+  .layer-nav .label { font-size: 0.95rem; font-weight: 600; }
+  .layer-nav .desc { color: var(--dim); font-size: 0.78rem; margin-top: 0.15rem; }
+  .cmp { width: 100%; border-collapse: collapse; margin: 0 auto; }
+  .cmp th { background: #1c2128; padding: 0.6rem 0.75rem; text-align: left; font-size: 0.75rem; color: var(--dim); border-bottom: 2px solid var(--border); }
+  .cmp td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); font-size: 0.82rem; }
+  /* Code blocks */
+  .code-block { background: #0a0e14; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 1.5rem; }
+  .code-header { background: #1c2128; padding: 0.35rem 0.75rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .code-header .lang { color: var(--dim); font-size: 0.68rem; }
+  .code-header .loc { color: var(--dim); font-size: 0.68rem; font-family: 'SF Mono', Menlo, Consolas, monospace; }
+  .code-content { padding: 0.7rem 1rem; overflow-x: auto; }
+  .code-content pre { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.68rem; line-height: 1.55; margin: 0; white-space: pre-wrap; word-break: break-all; }
+  .cc { color: var(--dim); font-style: italic; }
+  .ck { color: var(--purple); }
+  .cf { color: var(--green); }
+  .cs { color: var(--orange); }
+  .ct { color: var(--accent); }
+  .cn { color: #79c0ff; }
+  .ch { background: rgba(88,166,255,0.08); display: block; margin: 0 -1rem; padding: 0 1rem; border-left: 3px solid var(--accent); }
+  .src { font-family: 'SF Mono', Menlo, Consolas, monospace; font-size: 0.7rem; color: var(--purple); margin-bottom: 0.5rem; opacity: 0.7; }
+  footer { text-align: center; color: var(--dim); font-size: 0.75rem; margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--border); }
+
+  /* Mermaid diagram containers */
+  .mermaid-wrap { max-width: 88%; margin: 0 auto 1.5rem; background: #ffffff; border: 1px solid #e1e4e8; border-radius: 10px; padding: 0.85rem; overflow-x: auto; }
+  .mermaid-wrap.wide { max-width: 95%; }
+  .mermaid-caption { font-size: 0.75rem; color: #586069; text-align: center; margin-top: 0.5rem; }
+
+  /* Collapsible diagrams */
+  details.diag { margin: 0 auto 1.5rem; max-width: 88%; }
+  details.diag.wide { max-width: 95%; }
+  details.diag > summary {
+    cursor: pointer; font-size: 0.78rem; color: var(--dim);
+    padding: 0.45rem 0.75rem; background: var(--card);
+    border: 1px solid var(--border); border-radius: 8px;
+    list-style: none; display: flex; align-items: center; gap: 0.4rem;
+    user-select: none; transition: color 0.15s;
+  }
+  details.diag > summary::-webkit-details-marker { display: none; }
+  details.diag > summary::before { content: '▾ '; font-size: 0.7rem; }
+  details.diag:not([open]) > summary::before { content: '▸ '; }
+  details.diag > summary:hover { color: var(--accent); }
+  details.diag > .mermaid-wrap { max-width: 100%; margin: 4px 0 0; border-radius: 10px; }
+  details.diag > .diagram { max-width: 100%; margin: 4px 0 0; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({startOnLoad:true,theme:'default',themeVariables:{fontSize:'14px'},flowchart:{curve:'basis',padding:15}});</script>
+</head>
+<body>
+<div class="container">
+
+<h1>Claude Code 三层压缩机制</h1>
+<p class="subtitle">源码路径 source/src/services/compact/ &middot; 基于实际代码逆向分析 &middot; 2026-05</p>
+
+<!-- ===== OVERVIEW ===== -->
+<section>
+<h2>整体架构：一个请求的生命周期</h2>
+<div class="card"><p>你在 Claude Code 里每敲一次回车，背后会跑这样一个管线：</p></div>
+<div class="mermaid-wrap">
+<pre class="mermaid">
+flowchart TD
+    A["⌨️ 用户敲回车"] --> B["L1 微压缩 microcompactMessages()"]
+    B --> C{token 数 ≥ 阈值?}
+    C -->|否| F["发送请求到 API"]
+    C -->|是 ~93% 上下文| D["L2 自动压缩"]
+    D --> E{"摘要请求本身超限?"}
+    E -->|否| G["替换旧消息为摘要"]
+    E -->|是 死锁!| H["L3 紧急截断"]
+    H -->|丢弃旧消息组| D
+    G --> I["恢复上下文: 文件/Plan/Skills"]
+    I --> F
+    F --> J["模型开始回复"]
+
+    style A fill:#e8f5e9,stroke:#4caf50,color:#333
+    style B fill:#fff3e0,stroke:#ff9800,color:#333
+    style C fill:#fff8e1,stroke:#ffc107,color:#333
+    style D fill:#fff3e0,stroke:#ff9800,color:#333
+    style H fill:#ffebee,stroke:#f44336,color:#333
+    style F fill:#e3f2fd,stroke:#2196f3,color:#333
+    style J fill:#e8f5e9,stroke:#4caf50,color:#333
+</pre>
+<div class="mermaid-caption">每次请求的压缩决策流程</div>
+</div>
+<div class="timeline">
+  <div class="tl-group">每次请求前（pre-request）</div>
+  <div class="tl-item done">
+    <div class="tl-title">L1 微压缩 microcompactMessages()</div>
+    <div class="tl-desc">清理旧工具结果（Read/Shell/Grep 等），保留最近 N 条。不需要 API 调用。</div>
+    <div class="tl-duration">&lt; 1ms &middot; 每次都跑</div>
+  </div>
+  <div class="tl-item active">
+    <div class="tl-title">L2 阈值检测 shouldAutoCompact()</div>
+    <div class="tl-desc">当前 token 数 &ge; contextWindow - 33K?</div>
+    <div class="tl-duration">如果没超 &rarr; 跳过，直接发请求</div>
+  </div>
+  <div class="tl-item warn" style="margin-left:20px;">
+    <div class="tl-title">触发 &rarr; autoCompactIfNeeded()</div>
+    <div class="tl-desc">生成对话摘要替换旧消息。这里会产生你看到的 <em>"Compacting conversation..."</em> 进度条。</div>
+    <div class="tl-duration">3-10 秒 &middot; 含一次流式 API 调用</div>
+  </div>
+  <div class="tl-item error" style="margin-left:40px;">
+    <div class="tl-title">L3 紧急截断 truncateHeadForPTLRetry()</div>
+    <div class="tl-desc">如果 L2 的摘要请求本身就超限了（死锁），丢弃最旧消息组后重试。</div>
+    <div class="tl-duration">最多重试 3 次 &middot; 极端场景</div>
+  </div>
+  <div class="tl-group" style="margin-top:0.75rem;">请求发送</div>
+  <div class="tl-item">
+    <div class="tl-title">queryModelWithStreaming() &rarr; Anthropic API</div>
+    <div class="tl-desc">正常请求，模型开始回复</div>
+  </div>
+</div>
+</div>
+</section>
+
+<div class="layer-nav">
+  <a href="#layer1" class="l1"><div class="num">L1</div><div class="label">微压缩</div><div class="desc">清旧工具结果，每次都跑</div></a>
+  <a href="#layer2" class="l2"><div class="num">L2</div><div class="label">自动压缩</div><div class="desc">Token 超限，LLM 生成摘要</div></a>
+  <a href="#layer3" class="l3"><div class="num">L3</div><div class="label">紧急截断</div><div class="desc">摘要也超限，丢弃旧消息</div></a>
+</div>
+
+<!-- ===== LAYER 1 ===== -->
+<section id="layer1">
+<h2><span class="badge badge-green">LAYER 1</span> 微压缩 Micro-compact</h2>
+
+<div class="card">
+  <p><strong>什么时候跑:</strong> 每次 API 请求前都跑。不需要 LLM，零成本。</p>
+  <p><strong>做什么:</strong> 把旧工具调用结果的内容替换成占位符 <code>[Old tool result content cleared]</code>，但<strong>不删除消息本身</strong>，对话结构（tool_use + tool_result 对）完整保留。</p>
+  <p><strong>两种策略:</strong></p>
+  <ul>
+    <li><strong>Time-based</strong>: 你离开 &gt; 60 分钟后回来 &rarr; 服务端 prompt cache 已过期（TTL 1 小时），直接替换旧内容为占位符。<strong>不是全部清掉！保留最近 5 个工具结果。</strong></li>
+    <li><strong>Cached MC</strong>: 你一直在聊 &rarr; 缓存还是热的，用 Cache Editing API 在服务端悄悄删除（本地消息完全不变，请求时附带 cache_edits 块）</li>
+  </ul>
+</div>
+
+<div class="note blue">
+  <strong>核心区分:</strong> Time-based 改的是本地消息内容（把 tool_result 的 content 替换成占位符）。Cached MC 改的是服务端缓存（发 cache_edits 指令删除），本地消息完全不动。两条路径互斥——缓存冷了才能改内容，缓存热了改内容反而浪费。
+</div>
+
+<!-- 架构图 -->
+<div class="mermaid-wrap">
+<pre class="mermaid">
+flowchart TD
+    A["microcompactMessages()"] --> B{"最后 assistant 消息 > 60 min?"}
+    B -->|是 缓存已冷| C["Time-based MC"]
+    B -->|否 缓存还热| D{"支持 Cache Editing?"}
+    D -->|是| E["Cached MC: 发 cache_edits"]
+    D -->|否| F["跳过 不压缩"]
+    C --> G["本地消息内容 → 占位符"]
+    E --> H["本地消息不动 + 服务端删 KV"]
+    G --> I["模型看到: 占位符文字"]
+    H --> J["模型看到: 内容直接没了"]
+
+    style A fill:#e3f2fd,stroke:#2196f3,color:#333
+    style C fill:#fff3e0,stroke:#ff9800,color:#333
+    style E fill:#e8f5e9,stroke:#4caf50,color:#333
+    style G fill:#fff3e0,stroke:#ff9800,color:#333
+    style H fill:#e8f5e9,stroke:#4caf50,color:#333
+    style I fill:#fff3e0,stroke:#ff9800,color:#333
+    style J fill:#e8f5e9,stroke:#4caf50,color:#333
+    style F fill:#f5f5f5,stroke:#bbb,color:#999
+</pre>
+<div class="mermaid-caption">L1 微压缩决策树：缓存冷热走不同路径</div>
+</div>
+
+<!-- Cache 机制图 -->
+<div class="card">
+  <h3>缓存到底存在哪？和模型权重什么关系？</h3>
+  <p><strong>模型权重</strong> = 训练时学到的参数，固化在 GPU 显存里，不会因请求改变。</p>
+  <p><strong>Prompt Cache</strong> = 推理时算出的 KV 向量（注意力层的中间结果），存在服务端内存/SSD 里，有 TTL（~1 小时）。不是模型的一部分，是对话的中间状态快照。</p>
+</div>
+
+<div class="mermaid-wrap wide">
+<pre class="mermaid">
+sequenceDiagram
+    participant C as Claude Code 客户端
+    participant S as API 服务端
+    participant M as 模型
+
+    rect rgb(232,245,233)
+    Note over C,M: 第一次请求: 计算并缓存 KV
+    C->>S: [system][tools][50轮对话] + cache_control
+    S->>M: 逐 token 计算 KV 向量
+    M-->>S: KV cache (pos 0-50000)
+    Note right of S: 存到内存/SSD<br/>hash=abc123, TTL=1h
+    S-->>C: 响应 + cache_creation tokens 计费
+    end
+
+    rect rgb(227,242,253)
+    Note over C,M: 第二次请求: 缓存命中
+    C->>S: [system][tools][50轮对话][新消息]
+    Note right of S: 前缀 hash=abc123 匹配!<br/>直接加载已存的 KV
+    S->>M: 加载 KV cache + 只算新 token 的 KV
+    M-->>S: 只需计算新 token
+    S-->>C: 响应 + cache_read tokens 计费(便宜 10x)
+    end
+
+    rect rgb(255,243,224)
+    Note over C,M: 带 cache_edits 的请求: 命中但跳过部分
+    C->>S: 同样前缀 + cache_edits: "删 pos 801-1200"
+    Note right of S: hash 匹配 → 加载完整 KV<br/>但 attention mask 屏蔽 pos 801-1200
+    S->>M: KV 全加载 但 pos 801-1200 被 mask
+    Note right of M: 模型看不到被 mask 的内容<br/>= 上下文窗口腾出空间
+    M-->>S: 处理结果
+    S-->>C: 响应 + cache_deleted tokens
+    end
+</pre>
+<div class="mermaid-caption">Prompt Cache 生命周期: 创建 → 命中 → cache_edits 打补丁</div>
+</div>
+<div class="stack">
+  <div class="stack-row"><div class="stack-box a" style="flex:1;">microcompactMessages() 被调用</div></div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:0.4;">最后 assistant 消息距今 &gt; 60 min?</div>
+    <div class="flow-arrow">&rarr;</div>
+    <div class="stack-box g" style="flex:0.6;">Time-based: 替换旧内容为占位符（本地消息被修改）</div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:0.4;">否，缓存还热</div>
+    <div class="flow-arrow">&rarr;</div>
+    <div class="stack-box g" style="flex:0.6;">Cached MC: cache_edits API 删除（本地消息不变）</div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:0.4;">都不适用</div>
+    <div class="flow-arrow">&rarr;</div>
+    <div class="stack-box dim" style="flex:0.6;">跳过，原样返回</div>
+  </div>
+</div>
+</div>
+
+<!-- 源码: 可压缩工具集 -->
+<div class="src">microCompact.ts:41 &mdash; 哪些工具的结果可以被清理</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L41</span></div>
+  <div class="code-content"><pre><span class="ck">const</span> <span class="cf">COMPACTABLE_TOOLS</span> = <span class="ck">new</span> <span class="ct">Set</span>([
+  FILE_READ_TOOL_NAME,     <span class="cc">// Read</span>
+  ...SHELL_TOOL_NAMES,     <span class="cc">// Bash, notebook cell</span>
+  GREP_TOOL_NAME,          <span class="cc">// Grep</span>
+  GLOB_TOOL_NAME,          <span class="cc">// Glob</span>
+  WEB_SEARCH_TOOL_NAME,    <span class="cc">// WebSearch</span>
+  WEB_FETCH_TOOL_NAME,     <span class="cc">// WebFetch</span>
+  FILE_EDIT_TOOL_NAME,     <span class="cc">// Edit</span>
+  FILE_WRITE_TOOL_NAME,    <span class="cc">// Write</span>
+]);</pre></div>
+</div>
+
+<!-- 源码: 时间触发器判断 -->
+<div class="src">microCompact.ts:422 &mdash; 怎么判断"缓存已经冷了"？看最后一条 assistant 消息距今多久</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L422</span></div>
+  <div class="code-content"><pre><span class="ck">export function</span> <span class="cf">evaluateTimeBasedTrigger</span>(messages, querySource) {
+  <span class="ck">const</span> config = <span class="cf">getTimeBasedMCConfig</span>();
+  <span class="ck">if</span> (!config.enabled || !querySource || !<span class="cf">isMainThreadSource</span>(querySource)) <span class="ck">return null</span>;
+
+<span class="ch">  <span class="cc">// 找到最后一条 assistant 消息，计算距今的时间差</span></span>
+  <span class="ck">const</span> lastAssistant = messages.<span class="cf">findLast</span>(m => m.type === <span class="cs">'assistant'</span>);
+  <span class="ck">if</span> (!lastAssistant) <span class="ck">return null</span>;
+
+  <span class="ck">const</span> gapMinutes = (Date.now() - <span class="ck">new</span> <span class="ct">Date</span>(lastAssistant.timestamp).getTime()) / <span class="cn">60_000</span>;
+<span class="ch">  <span class="ck">if</span> (gapMinutes < config.gapThresholdMinutes) <span class="ck">return null</span>;  <span class="cc">// 还没超过阈值，不触发</span></span>
+
+  <span class="ck">return</span> { gapMinutes, config };  <span class="cc">// 触发! 返回 gap 和配置</span>
+}</pre></div>
+</div>
+
+<!-- 源码: 入口函数 -->
+<div class="src">microCompact.ts:253 &mdash; 入口函数，决策走哪条路径</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L253</span></div>
+  <div class="code-content"><pre><span class="ck">export async function</span> <span class="cf">microcompactMessages</span>(messages, querySource?) {
+<span class="ch">  <span class="cc">// ① 先检查时间触发 → 缓存已冷，直接清内容</span></span>
+  <span class="ck">const</span> timeBasedResult = <span class="cf">maybeTimeBasedMicrocompact</span>(messages, querySource);
+  <span class="ck">if</span> (timeBasedResult) <span class="ck">return</span> timeBasedResult;
+
+<span class="ch">  <span class="cc">// ② 缓存还热 → 用 Cache Editing API（不改本地内容）</span></span>
+  <span class="ck">if</span> (feature(<span class="cs">'CACHED_MICROCOMPACT'</span>)) {
+    <span class="ck">if</span> (mod.<span class="cf">isCachedMicrocompactEnabled</span>()
+      && mod.<span class="cf">isModelSupportedForCacheEditing</span>(model)
+      && <span class="cf">isMainThreadSource</span>(querySource)) {
+      <span class="ck">return await</span> <span class="cf">cachedMicrocompactPath</span>(messages, querySource);
+    }
+  }
+  <span class="cc">// ③ 都不适用 → 不压缩</span>
+  <span class="ck">return</span> { messages };
+}</pre></div>
+</div>
+
+<!-- Before/After 可视化 -->
+<div class="card">
+  <h3>Time-based 清理不是全部清掉</h3>
+  <p>关键逻辑在 <code>compactableIds.slice(-keepRecent)</code> &mdash; 从所有可压缩工具 ID 中取<strong>最后 5 个</strong>放入 keepSet，其余的才放入 clearSet。被清理的只是 tool_result 的 <code>content</code> 字段，tool_use + tool_result 的配对结构完全不动。</p>
+</div>
+
+<div class="diagram">
+<div class="stack-label">Time-based 微压缩详解（假设对话中有 20 个工具调用）</div>
+<div class="stack">
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:1;">tool_use(Read) + tool_result: "export function parse..." &mdash; <strong style="color:var(--red);">被清理</strong></div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:0.6;">tool_use(Shell) + tool_result: "PASS tests..." &mdash; <strong style="color:var(--red);">被清理</strong></div>
+    <div class="stack-box dim" style="flex:0.4;">... 第 3-15 个都被清理</div>
+  </div>
+  <div style="text-align:center; color:var(--dim); font-size:0.72rem; margin:3px 0;">&darr; 分界线 &mdash; 以下 5 个最近的结果保留 &darr;</div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">tool_use(Grep) + tool_result: "src/index.ts:42:..." &mdash; <strong>保留（最近第 5 个）</strong></div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">tool_use(Read) + tool_result: "import express from..." &mdash; <strong>保留</strong></div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">tool_use(Shell) + tool_result: "npm run build OK" &mdash; <strong>保留</strong></div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">tool_use(Edit) + tool_result: "The file has been written" &mdash; <strong>保留</strong></div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">tool_use(Read) + tool_result: "export const app =..." &mdash; <strong>保留（最近第 1 个）</strong></div>
+  </div>
+</div>
+<div style="font-size:0.78rem; color:var(--dim); margin-top:0.5rem;">
+  结果: 15 个旧工具结果的内容被替换成 <code style="color:var(--accent);">[Old tool result content cleared]</code>，5 个最近结果原样保留。<br>
+  消息结构不变: tool_use 里的调用指令还在，tool_result 里只是内容变成了占位符。API 不会报错。
+</div>
+</div>
+
+<!-- 源码: Time-based 触发 -->
+<div class="src">microCompact.ts:446 &mdash; Time-based 路径：保留最近 N 个，其余替换成占位符</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L446</span></div>
+  <div class="code-content"><pre><span class="ck">function</span> <span class="cf">maybeTimeBasedMicrocompact</span>(messages, querySource) {
+  <span class="ck">const</span> trigger = <span class="cf">evaluateTimeBasedTrigger</span>(messages, querySource);
+  <span class="ck">if</span> (!trigger) <span class="ck">return null</span>;
+
+  <span class="cc">// 收集整个对话中所有可压缩的工具调用 ID（按出现顺序）</span>
+  <span class="ck">const</span> compactableIds = <span class="cf">collectCompactableToolIds</span>(messages);
+
+<span class="ch">  <span class="cc">// Floor at 1: slice(-0) 反而会保留全部，所以至少保留 1 个</span></span>
+  <span class="ck">const</span> keepRecent = <span class="cf">Math.max</span>(<span class="cn">1</span>, config.keepRecent);
+<span class="ch">  <span class="ck">const</span> keepSet  = <span class="ck">new</span> <span class="ct">Set</span>(compactableIds.slice(-keepRecent)); <span class="cc">// 取最后 5 个</span></span>
+  <span class="ck">const</span> clearSet = <span class="ck">new</span> <span class="ct">Set</span>(compactableIds.filter(id => !keepSet.has(id)));
+
+  <span class="ck">if</span> (clearSet.size === <span class="cn">0</span>) <span class="ck">return null</span>;
+
+  <span class="cc">// 遍历所有消息，只替换 clearSet 中工具结果的内容</span>
+  <span class="ck">const</span> result = messages.<span class="cf">map</span>(message => {
+    <span class="cc">// 只处理 user 消息（tool_result 在 user 消息里）</span>
+    <span class="ck">if</span> (message.type !== <span class="cs">'user'</span> || !Array.isArray(message.message.content)) <span class="ck">return</span> message;
+    <span class="ck">const</span> newContent = message.message.content.<span class="cf">map</span>(block => {
+<span class="ch">      <span class="ck">if</span> (block.type === <span class="cs">'tool_result'</span> && clearSet.has(block.tool_use_id)) {</span>
+<span class="ch">        <span class="ck">return</span> { ...block, content: <span class="cs">'[Old tool result content cleared]'</span> };</span>
+      }
+      <span class="ck">return</span> block;
+    });
+    <span class="ck">return</span> { ...message, message: { ...message.message, content: newContent } };
+  });
+}</pre></div>
+</div>
+
+<!-- 源码: 配置默认值 -->
+<div class="src">timeBasedMCConfig.ts &mdash; 默认配置（由 GrowthBook 远程下发）</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">timeBasedMCConfig.ts</span></div>
+  <div class="code-content"><pre><span class="ck">const</span> TIME_BASED_MC_CONFIG_DEFAULTS = {
+  enabled: <span class="ck">false</span>,            <span class="cc">// 默认关闭，由 GrowthBook flag 'tengu_slate_heron' 控制</span>
+<span class="ch">  gapThresholdMinutes: <span class="cn">60</span>,    <span class="cc">// 60 min = 服务端 prompt cache TTL（1小时）</span></span>
+<span class="ch">  keepRecent: <span class="cn">5</span>,              <span class="cc">// 保留最近 5 个工具结果，其余清理</span></span>
+};</pre></div>
+</div>
+
+<div class="note blue">
+  <strong>为什么阈值是 60 分钟?</strong> 服务端的 prompt cache TTL 是 1 小时。超过 60 分钟没活动，缓存 100% 已过期，下一次请求无论如何都会重写整个前缀。在这之前清理旧工具结果 = 缩小重写的内容量，不会造成额外损失。如果缓存还热（&lt; 60 min）就改内容，反而会破坏缓存命中。
+</div>
+
+<table class="params">
+  <tr><th>配置参数</th><th>默认值</th><th>含义</th></tr>
+  <tr><td><code>gapThresholdMinutes</code></td><td>60 min</td><td>距最后一次 assistant 消息超过此时间才触发 Time-based 清理（= 服务端 cache TTL）</td></tr>
+  <tr><td><code>keepRecent</code></td><td>5</td><td>始终保留最近 N 个工具结果不动，其余替换成占位符</td></tr>
+  <tr><td><code>triggerThreshold</code></td><td>30</td><td>Cached MC: 累计注册超过 N 个工具结果时触发 cache_edits</td></tr>
+</table>
+</section>
+
+<!-- ===== LAYER 2 ===== -->
+<section id="layer2">
+<h2><span class="badge badge-orange">LAYER 2</span> 自动压缩 Auto-compact</h2>
+
+<div class="card">
+  <p><strong>什么时候跑:</strong> token 数达到 <code>contextWindow - 33K</code> 时（约用了 93% 上下文窗口）。</p>
+  <p><strong>做什么:</strong> 用 LLM 对旧对话生成一段摘要，然后替换掉旧消息。这会调用一次额外的流式 API 请求。</p>
+  <p><strong>你看到的 "Compacting conversation..." 进度条就是这一层。</strong></p>
+</div>
+
+<!-- 源码: 阈值计算 -->
+<div class="src">autoCompact.ts:62 &mdash; 阈值怎么算出来的</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L62</span></div>
+  <div class="code-content"><pre><span class="ck">export const</span> AUTOCOMPACT_BUFFER_TOKENS = <span class="cn">13_000</span>;
+
+<span class="ck">export function</span> <span class="cf">getAutoCompactThreshold</span>(model) {
+  <span class="ck">const</span> effectiveContextWindow = <span class="cf">getEffectiveContextWindowSize</span>(model);
+<span class="ch">  <span class="ck">return</span> effectiveContextWindow - <span class="cn">13_000</span>;  <span class="cc">// 保留 13K token 缓冲</span></span>
+}
+
+<span class="ck">export function</span> <span class="cf">getEffectiveContextWindowSize</span>(model) {
+  <span class="ck">let</span> contextWindow = <span class="cf">getContextWindowForModel</span>(model);
+  <span class="ck">const</span> reserved = <span class="cf">Math.min</span>(<span class="cf">getMaxOutputTokensForModel</span>(model), <span class="cn">20_000</span>);
+<span class="ch">  <span class="ck">return</span> contextWindow - reserved;  <span class="cc">// 为摘要输出预留空间</span></span>
+}</pre></div>
+</div>
+
+<!-- 源码: 触发判断 -->
+<div class="src">autoCompact.ts:160 &mdash; 要不要触发 L2？</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L160</span></div>
+  <div class="code-content"><pre><span class="ck">export async function</span> <span class="cf">shouldAutoCompact</span>(messages, model, querySource?) {
+  <span class="cc">// 递归保护: session_memory 和 compact 自身不触发</span>
+  <span class="ck">if</span> (querySource === <span class="cs">'session_memory'</span> || querySource === <span class="cs">'compact'</span>) <span class="ck">return false</span>;
+
+  <span class="ck">const</span> tokenCount = <span class="cf">tokenCountWithEstimation</span>(messages);
+  <span class="ck">const</span> threshold = <span class="cf">getAutoCompactThreshold</span>(model);
+<span class="ch">  <span class="ck">return</span> tokenCount >= threshold;  <span class="cc">// &asymp; contextWindow - 33K</span></span>
+}</pre></div>
+</div>
+
+<!-- 架构图: 双路径 -->
+<div class="mermaid-wrap">
+<pre class="mermaid">
+flowchart LR
+    A["autoCompactIfNeeded()"] --> B{"SM 文件存在且非空?"}
+    B -->|是| C["路径 A: Session Memory"]
+    B -->|否| D["路径 B: Legacy"]
+    C --> C1["用 SM 文件作为摘要"]
+    C1 --> C2["保留最近消息"]
+    C2 --> C3["零 API 调用 直接完成"]
+    D --> D1["runForkedAgent 共享缓存"]
+    D1 --> D2["流式 API 调用生成摘要"]
+    D2 --> D3["模型逐 token 输出 = 进度条"]
+
+    style A fill:#e3f2fd,stroke:#2196f3,color:#333
+    style B fill:#fff8e1,stroke:#ffc107,color:#333
+    style C fill:#e8f5e9,stroke:#4caf50,color:#333
+    style C1 fill:#e8f5e9,stroke:#4caf50,color:#333
+    style C2 fill:#e8f5e9,stroke:#4caf50,color:#333
+    style C3 fill:#c8e6c9,stroke:#388e3c,color:#333
+    style D fill:#fff3e0,stroke:#ff9800,color:#333
+    style D1 fill:#fff3e0,stroke:#ff9800,color:#333
+    style D2 fill:#fff3e0,stroke:#ff9800,color:#333
+    style D3 fill:#ffe0b2,stroke:#f57c00,color:#333
+</pre>
+<div class="mermaid-caption">L2 自动压缩的两条路径：零成本 SM vs 流式 LLM 摘要</div>
+</div>
+
+<!-- 源码: autoCompactIfNeeded -->
+<div class="src">autoCompact.ts:241 &mdash; 执行入口，先试 SM 路径，不行走 Legacy</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L241</span></div>
+  <div class="code-content"><pre><span class="ck">export async function</span> <span class="cf">autoCompactIfNeeded</span>(messages, toolUseContext, ...) {
+  <span class="cc">// 熔断器: 连续失败 3 次后停止尝试</span>
+  <span class="ck">if</span> (tracking?.consecutiveFailures >= <span class="cn">3</span>) <span class="ck">return</span> { wasCompacted: <span class="ck">false</span> };
+
+<span class="ch">  <span class="cc">// 优先尝试 Session Memory 路径（零 API 成本）</span></span>
+  <span class="ck">const</span> smResult = <span class="ck">await</span> <span class="cf">trySessionMemoryCompaction</span>(messages, agentId, threshold);
+  <span class="ck">if</span> (smResult) {
+    <span class="cf">setLastSummarizedMessageId</span>(<span class="ck">undefined</span>);
+    <span class="cf">runPostCompactCleanup</span>(querySource);
+    <span class="ck">return</span> { wasCompacted: <span class="ck">true</span>, compactionResult: smResult };
+  }
+
+<span class="ch">  <span class="cc">// 回退到 Legacy 路径（LLM 生成摘要）</span></span>
+  <span class="ck">const</span> result = <span class="ck">await</span> <span class="cf">compactConversation</span>(messages, context, ...);
+  <span class="cf">setLastSummarizedMessageId</span>(<span class="ck">undefined</span>);
+  <span class="cf">runPostCompactCleanup</span>(querySource);
+  <span class="ck">return</span> { wasCompacted: <span class="ck">true</span>, compactionResult: result };
+}</pre></div>
+</div>
+
+<!-- 进度条解释 -->
+<div class="card">
+  <h3>为什么有进度条？压缩不是服务端做的吗？</h3>
+  <p>这是最常见的误解。Claude Code 的 L2 压缩<strong>不是 API 内置的 compaction block</strong>，而是客户端主动发起的一个<strong>独立的流式 API 请求</strong>：</p>
+  <ul>
+    <li>System prompt = <code>"You are a helpful AI assistant tasked with summarizing conversations."</code></li>
+    <li>把旧对话作为消息体发送过去</li>
+    <li>模型<strong>逐 token 流式输出</strong>摘要内容</li>
+    <li>客户端用 <code>setResponseLength()</code> 追踪已收到的 token 数 &rarr; 这就是进度条的百分比</li>
+  </ul>
+</div>
+
+<!-- 源码: 流式摘要 -->
+<div class="src">compact.ts:1136 &mdash; 流式摘要请求（进度条追踪的就是这个过程）</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L1136</span></div>
+  <div class="code-content"><pre><span class="ck">async function</span> <span class="cf">streamCompactSummary</span>({ messages, summaryRequest, context, ... }) {
+  <span class="cc">// 用 runForkedAgent 共享主线程的 prompt cache</span>
+  <span class="ck">const</span> result = <span class="ck">await</span> <span class="cf">runForkedAgent</span>({
+    promptMessages: [summaryRequest],
+    cacheSafeParams,       <span class="cc">// 共享缓存前缀</span>
+    canUseTool: <span class="cf">createCompactCanUseTool</span>(), <span class="cc">// 禁止工具调用</span>
+    querySource: <span class="cs">'compact'</span>,
+    forkLabel: <span class="cs">'compact'</span>,
+    maxTurns: <span class="cn">1</span>,
+  });
+
+  <span class="cc">// 如果 fork 失败，回退到普通流式请求</span>
+  <span class="ck">const</span> streamingGen = <span class="cf">queryModelWithStreaming</span>({
+    messages: <span class="cf">normalizeMessagesForAPI</span>(...),
+<span class="ch">    systemPrompt: <span class="cs">'You are a helpful AI assistant tasked with summarizing conversations.'</span>,</span>
+    thinkingConfig: { type: <span class="cs">'disabled'</span> },
+    options: { querySource: <span class="cs">'compact'</span>, maxOutputTokensOverride: COMPACT_MAX_OUTPUT_TOKENS },
+  });
+  <span class="cc">// 流式追踪每个 token &rarr; 更新进度条</span>
+<span class="ch">  <span class="ck">if</span> (event.event.delta.type === <span class="cs">'text_delta'</span>) {</span>
+<span class="ch">    context.<span class="cf">setResponseLength</span>(length => length + delta.text.length);</span>
+<span class="ch">  }</span>
+}</pre></div>
+</div>
+
+<div class="progress-mock">
+  <span style="color:var(--dim);">Compacting conversation…</span>
+  <span style="color:var(--orange);">(3m 17s · ↑ 557 tokens)</span>
+  <div class="progress-bar"><div class="progress-fill o" style="width:31%;"></div></div>
+  <span style="color:var(--dim);">31%</span>
+</div>
+<div style="font-size:0.78rem; color:var(--dim); margin-bottom:1.5rem; padding-left:4px;">
+  ↑ 557 tokens = 摘要模型已流式输出了 557 个 token &nbsp;|&nbsp; 31% = 累计长度 / maxOutputTokens &nbsp;|&nbsp; 3m 17s = 从开始到当前的总耗时
+</div>
+
+<!-- L2 时序图 -->
+<div class="diagram">
+<div class="stack-label">L2 压缩完整时序（进度条背后的 7 个阶段）</div>
+<div class="timeline">
+  <div class="tl-item done">
+    <div class="tl-title">1. Pre-compact Hooks</div>
+    <div class="tl-desc">执行 pre_compact 钩子（如果有），收集用户自定义指令</div>
+    <div class="tl-duration">~100ms</div>
+  </div>
+  <div class="tl-item active">
+    <div class="tl-title">2. 流式摘要生成 &larr; 进度条的主要阶段</div>
+    <div class="tl-desc">runForkedAgent 发送流式请求，模型逐 token 输出摘要</div>
+    <div class="tl-duration">3-10 秒（主要耗时在这里）</div>
+  </div>
+  <div class="tl-item warn">
+    <div class="tl-title">3. 如果摘要请求本身超限 &rarr; L3 紧急截断</div>
+    <div class="tl-desc">API 返回 prompt_too_long &rarr; 截断旧消息 &rarr; 重试摘要</div>
+    <div class="tl-duration">最多重试 3 次</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-title">4. 摘要成功 &rarr; 替换旧消息</div>
+    <div class="tl-desc">旧消息被替换为: boundary 标记 + 摘要内容</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-title">5. 上下文恢复</div>
+    <div class="tl-desc">重新注入最近读取的文件、Plan、Skills、MCP 工具声明等</div>
+    <div class="tl-duration">~500ms</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-title">6. Session Start Hooks</div>
+    <div class="tl-desc">重新注入 CLAUDE.md 等配置文件</div>
+  </div>
+  <div class="tl-item done">
+    <div class="tl-title">7. Post-compact Hooks</div>
+    <div class="tl-desc">执行 post_compact 钩子，完成清理工作</div>
+  </div>
+</div>
+</div>
+
+<!-- 源码: Session Memory 路径 -->
+<div class="src">sessionMemoryCompact.ts:514 &mdash; SM 路径：零 API 成本的压缩</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L514</span></div>
+  <div class="code-content"><pre><span class="ck">export async function</span> <span class="cf">trySessionMemoryCompaction</span>(messages, agentId?, threshold?) {
+  <span class="ck">if</span> (!<span class="cf">shouldUseSessionMemoryCompaction</span>()) <span class="ck">return null</span>;
+  <span class="ck">await</span> <span class="cf">waitForSessionMemoryExtraction</span>();  <span class="cc">// 等待内存提取完成</span>
+  <span class="ck">const</span> sessionMemory = <span class="ck">await</span> <span class="cf">getSessionMemoryContent</span>();
+  <span class="ck">if</span> (!sessionMemory || <span class="ck">await</span> <span class="cf">isSessionMemoryEmpty</span>(sessionMemory)) <span class="ck">return null</span>;
+
+<span class="ch">  <span class="cc">// 计算保留边界：从 lastSummarizedMessageId 之后开始</span></span>
+  <span class="ck">const</span> startIndex = <span class="cf">calculateMessagesToKeepIndex</span>(messages, lastSummarizedIndex);
+  <span class="cc">// 确保不拆分 tool_use/tool_result 对</span>
+  <span class="ck">const</span> adjustedStart = <span class="cf">adjustIndexToPreserveAPIInvariants</span>(messages, startIndex);
+
+  <span class="ck">const</span> messagesToKeep = messages.<span class="cf">slice</span>(adjustedStart)
+    .<span class="cf">filter</span>(m => !<span class="cf">isCompactBoundaryMessage</span>(m));
+
+  <span class="cc">// 用 session memory 文件内容作为摘要（不需要 API 调用）</span>
+  <span class="ck">return</span> <span class="cf">createCompactionResultFromSessionMemory</span>(...);
+}</pre></div>
+</div>
+
+<!-- 源码: 保留消息计算 -->
+<div class="src">sessionMemoryCompact.ts:324 &mdash; 压缩后保留多少消息？向前扩展直到满足最低要求</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L324</span></div>
+  <div class="code-content"><pre><span class="ck">export function</span> <span class="cf">calculateMessagesToKeepIndex</span>(messages, lastSummarizedIndex) {
+  <span class="ck">const</span> config = <span class="cf">getSessionMemoryCompactConfig</span>();
+  <span class="cc">// minTokens: 10_000, minTextBlockMessages: 5, maxTokens: 40_000</span>
+
+  <span class="ck">let</span> startIndex = lastSummarizedIndex + <span class="cn">1</span>;
+
+<span class="ch">  <span class="cc">// 如果已经满足两个最低要求 → 直接保留</span></span>
+  <span class="ck">if</span> (totalTokens >= config.minTokens && textBlockMessageCount >= config.minTextBlockMessages)
+    <span class="ck">return</span> <span class="cf">adjustIndexToPreserveAPIInvariants</span>(messages, startIndex);
+
+  <span class="cc">// 否则向前扩展，直到满足最低要求或达到上限</span>
+  <span class="ck">for</span> (<span class="ck">let</span> i = startIndex - <span class="cn">1</span>; i >= floor; i--) {
+    totalTokens += <span class="cf">estimateMessageTokens</span>([msg]);
+    startIndex = i;
+    <span class="ck">if</span> (totalTokens >= config.maxTokens) <span class="ck">break</span>;
+    <span class="ck">if</span> (totalTokens >= config.minTokens && textBlockMsgs >= config.minTextBlockMessages) <span class="ck">break</span>;
+  }
+}</pre></div>
+</div>
+
+<!-- 压缩前后消息变化 -->
+<div class="diagram">
+<div class="stack-label">L2 压缩前后消息变化</div>
+<div class="stack">
+  <div class="stack-label">压缩前（假设 200K tokens）</div>
+  <div class="stack-row"><div class="stack-box o" style="flex:3;">用户: "帮我写个函数" &rarr; 模型回复 + Read app.ts + Edit app.ts + Shell test</div></div>
+  <div class="stack-row"><div class="stack-box o" style="flex:3;">用户: "再加个参数" &rarr; 模型回复 + Read utils.ts + Edit utils.ts</div></div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:0.3;">... 50+ 轮</div>
+    <div class="stack-box o" style="flex:2.7;">...</div>
+  </div>
+  <div class="stack-row"><div class="stack-box a" style="flex:3;">用户: "最后一个问题" &rarr; 模型正在回复...</div></div>
+</div>
+<div style="text-align:center; font-size:1.2rem; color:var(--dim); margin:0.5rem 0;">&darr; 压缩 &darr;</div>
+<div class="stack">
+  <div class="stack-label">压缩后（~30K tokens）</div>
+  <div class="stack-row"><div class="stack-box r" style="flex:2;">[boundary marker] &mdash; 标记这是一次压缩</div></div>
+  <div class="stack-row"><div class="stack-box a" style="flex:3;">[摘要] 用户要求写函数 &rarr; 创建了 parseConfig &rarr; 修改了 utils.ts &rarr; 测试通过 &rarr; ...</div></div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">[附件] 最近读取的 5 个文件</div>
+    <div class="stack-box g" style="flex:1;">[附件] Plan 文件</div>
+    <div class="stack-box g" style="flex:1;">[附件] Skills 内容</div>
+  </div>
+  <div class="stack-row"><div class="stack-box a" style="flex:3;">用户: "最后一个问题" &rarr; 模型回复（保留最近几轮完整对话）</div></div>
+</div>
+</div>
+
+<table class="params">
+  <tr><th>Session Memory 保留参数</th><th>默认值</th><th>含义</th></tr>
+  <tr><td><code>minTokens</code></td><td>10,000</td><td>压缩后至少保留这么多 token 的最近消息</td></tr>
+  <tr><td><code>minTextBlockMessages</code></td><td>5</td><td>压缩后至少保留 5 条文本消息</td></tr>
+  <tr><td><code>maxTokens</code></td><td>40,000</td><td>压缩后最多保留这么多 token（硬上限）</td></tr>
+</table>
+
+<div class="note blue">
+  <strong>关键细节:</strong> 为什么摘要生成要用 <code>runForkedAgent</code> 而不是普通请求？因为 fork 可以复用主线程的 prompt cache（system prompt + tools 几百 KB 已经缓存了），避免摘要请求本身再花 ~100K token 重建缓存。进度条看到的 31% 就是这个流式请求的输出进度。
+</div>
+</section>
+
+<!-- ===== LAYER 3 ===== -->
+<section id="layer3">
+<h2><span class="badge badge-red">LAYER 3</span> 紧急截断 Emergency Truncation</h2>
+
+<div class="card">
+  <p><strong>什么时候跑:</strong> L2 的摘要请求发送到 API 后，API 返回了 <code>prompt_too_long</code> 错误。</p>
+  <p><strong>场景:</strong> 对话太长了，连压缩请求本身都放不下。这是个死锁 &mdash; 需要压缩来缩减上下文，但压缩请求本身就放不下。</p>
+  <p><strong>做法:</strong> 把旧消息按 API 轮次分组（一组 = assistant + 对应的 tool_result），丢弃最旧的几组，然后重试摘要请求。</p>
+</div>
+
+<!-- 死锁场景图 -->
+<div class="mermaid-wrap wide">
+<pre class="mermaid">
+sequenceDiagram
+    participant CC as Claude Code
+    participant API as Anthropic API
+
+    Note over CC,API: L2 死锁场景: 压缩请求本身就放不下
+
+    CC->>API: 发送 200K tokens 的对话 + 摘要指令
+    API-->>CC: ❌ prompt_too_long 超出 50K tokens
+    Note right of CC: L3: 按 API-round 分组<br/>丢弃最旧消息组覆盖 50K gap
+
+    CC->>API: 发送截断后 150K tokens + 摘要指令
+    Note right of API: 如果还超限 → 再截断一次
+    API-->>CC: ✅ 摘要结果 (流式输出)
+    Note over CC,API: 最多重试 3 次<br/>3 次都失败 → 抛出错误
+</pre>
+<div class="mermaid-caption">L3 紧急截断: 死锁破局的 3 次重试循环</div>
+</div>
+
+<!-- 源码: truncateHeadForPTLRetry -->
+<div class="src">compact.ts:243 &mdash; 紧急截断：丢弃最旧的消息组</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L243</span></div>
+  <div class="code-content"><pre><span class="ck">export function</span> <span class="cf">truncateHeadForPTLRetry</span>(messages, ptlResponse) {
+  <span class="cc">// 按 API 轮次分组</span>
+  <span class="ck">const</span> groups = <span class="cf">groupMessagesByApiRound</span>(input);
+  <span class="ck">if</span> (groups.length < <span class="cn">2</span>) <span class="ck">return null</span>;
+
+  <span class="cc">// 从 API 错误中解析超出的 token 数</span>
+  <span class="ck">const</span> tokenGap = <span class="cf">getPromptTooLongTokenGap</span>(ptlResponse);
+
+  <span class="ck">if</span> (tokenGap !== <span class="ck">undefined</span>) {
+<span class="ch">    <span class="cc">// 精确模式: 累加 token 直到覆盖 gap</span></span>
+    <span class="ck">let</span> acc = <span class="cn">0</span>, dropCount = <span class="cn">0</span>;
+    <span class="ck">for</span> (<span class="ck">const</span> g <span class="ck">of</span> groups) {
+      acc += <span class="cf">roughTokenCountEstimationForMessages</span>(g);
+      dropCount++;
+      <span class="ck">if</span> (acc >= tokenGap) <span class="ck">break</span>;
+    }
+  } <span class="ck">else</span> {
+<span class="ch">    <span class="cc">// 退化模式: 丢弃最旧的 20%</span></span>
+    dropCount = <span class="cf">Math.max</span>(<span class="cn">1</span>, <span class="cf">Math.floor</span>(groups.length * <span class="cn">0.2</span>));
+  }
+
+  <span class="ck">const</span> sliced = groups.<span class="cf">slice</span>(dropCount).<span class="cf">flat</span>();
+  <span class="cc">// 如果截断后第一条是 assistant → 插入合成 user 消息</span>
+  <span class="ck">if</span> (sliced[<span class="cn">0</span>]?.type === <span class="cs">'assistant'</span>) {
+    <span class="ck">return</span> [<span class="cf">createUserMessage</span>({ content: <span class="cs">'[earlier conversation truncated...]'</span> }), ...sliced];
+  }
+}</pre></div>
+</div>
+
+<!-- 分组示意 -->
+<div class="diagram">
+<div class="stack-label">API-round 分组（确保不拆分 tool_use/tool_result 对）</div>
+<div class="stack">
+  <div class="stack-row"><div class="stack-box r" style="flex:1;">Group 0: user "写个函数" + assistant 回复 + tool_use(Read) + tool_result</div></div>
+  <div class="stack-row"><div class="stack-box r" style="flex:1;">Group 1: tool_use(Edit) + tool_result + assistant 回复</div></div>
+  <div class="stack-row"><div class="stack-box r" style="flex:1;">Group 2: user "再改一下" + assistant 回复 + tool_use(Shell) + tool_result</div></div>
+  <div class="stack-row">
+    <div class="stack-box dim" style="flex:0.3;">... 50 组</div>
+    <div class="stack-box g" style="flex:0.7;">Group 52: 最近的对话（保留）</div>
+  </div>
+  <div style="text-align:center; font-size:0.8rem; color:var(--red); margin:4px 0;">&uarr; 丢弃 Group 0-5（精确覆盖 token gap） &uarr;</div>
+</div>
+</div>
+
+<!-- 源码: 重试循环 -->
+<div class="src">compact.ts:449 &mdash; L3 重试循环（在 compactConversation 内部）</div>
+<div class="code-block">
+  <div class="code-header"><span class="lang">TypeScript</span><span class="loc">L449</span></div>
+  <div class="code-content"><pre><span class="ck">let</span> ptlAttempts = <span class="cn">0</span>;
+<span class="ck">for</span> (;;) {
+  summaryResponse = <span class="ck">await</span> <span class="cf">streamCompactSummary</span>({
+    messages: messagesToSummarize, summaryRequest, ...
+  });
+  summary = <span class="cf">getAssistantMessageText</span>(summaryResponse);
+<span class="ch">  <span class="ck">if</span> (!summary?.startsWith(<span class="cs">'prompt_too_long'</span>)) <span class="ck">break</span>;  <span class="cc">// 正常退出</span></span>
+
+  <span class="cc">// ⚠️ compact 请求本身超限 → 紧急截断</span>
+  ptlAttempts++;
+<span class="ch">  <span class="ck">const</span> truncated = ptlAttempts <= <span class="cn">3</span>   <span class="cc">// MAX_PTL_RETRIES = 3</span></span>
+    ? <span class="cf">truncateHeadForPTLRetry</span>(messagesToSummarize, summaryResponse)
+    : <span class="ck">null</span>;
+  <span class="ck">if</span> (!truncated) <span class="ck">throw new</span> <span class="ct">Error</span>(<span class="cs">'Conversation too long...'</span>);
+
+  messagesToSummarize = truncated;  <span class="cc">// 用截断后的消息重试</span>
+}</pre></div>
+</div>
+
+<div class="note">
+  <strong>为什么按组截断?</strong> API 要求每个 <code>tool_result</code> 必须有对应的 <code>tool_use</code>。如果截断正好拆了一对，API 会报错。按 API-round 分组保证了每一组内部是完整的。
+</div>
+</section>
+
+<!-- ===== COMPARISON ===== -->
+<section>
+<h2>三层对比总结</h2>
+<table class="cmp">
+  <tr><th style="width:20%"></th><th style="width:26%; color:var(--green);">L1 微压缩</th><th style="width:28%; color:var(--orange);">L2 自动压缩</th><th style="width:26%; color:var(--red);">L3 紧急截断</th></tr>
+  <tr><td><strong>触发时机</strong></td><td>每次请求前</td><td>token &ge; 93% 窗口</td><td>L2 请求本身超限时</td></tr>
+  <tr><td><strong>需要 API?</strong></td><td>否（或 cache_edit）</td><td>是（流式摘要请求）</td><td>否（本地截断后重试 L2）</td></tr>
+  <tr><td><strong>信息损失</strong></td><td>工具结果内容（结构保留）</td><td>旧对话（保留摘要）</td><td>最旧对话（完全丢弃）</td></tr>
+  <tr><td><strong>耗时</strong></td><td>&lt; 1ms</td><td>3-10 秒</td><td>额外 1-5 秒/次</td></tr>
+  <tr><td><strong>频率</strong></td><td>每次请求</td><td>长对话时</td><td>极端场景</td></tr>
+  <tr><td><strong>可逆?</strong></td><td>是（工具可重读）</td><td>否（摘要不可还原）</td><td>否（完全丢弃）</td></tr>
+  <tr><td><strong>用户感知</strong></td><td>无感知</td><td>看到 "Compacting..." 进度条</td><td>可能看到多次进度条</td></tr>
+</table>
+</section>
+
+<!-- ===== POST-COMPACT RESTORE ===== -->
+<section>
+<h2><span class="badge badge-cyan">APPENDIX</span> 压缩后恢复了什么？</h2>
+<div class="card"><p>L2 压缩后，不是只留一段摘要就完了。系统会恢复这些上下文，确保模型不会完全"失忆"：</p></div>
+<div class="diagram">
+<div class="stack">
+  <div class="stack-row">
+    <div class="stack-box r" style="flex:0.8;">boundary 标记</div>
+    <div class="stack-box dim" style="flex:0.2;">&mdash;</div>
+    <div class="stack-box a" style="flex:2;">摘要内容（LLM 生成 或 Session Memory 文件）</div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">最近 5 个读取文件 (≤50K tok)</div>
+    <div class="stack-box g" style="flex:1;">Plan 文件（完整保留）</div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">已调用 Skills (≤25K tok)</div>
+    <div class="stack-box g" style="flex:1;">工具声明 + MCP 指令（增量 diff）</div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box g" style="flex:1;">异步 Agent 状态</div>
+    <div class="stack-box g" style="flex:1;">CLAUDE.md 等配置重新注入</div>
+  </div>
+  <div class="stack-row">
+    <div class="stack-box a" style="flex:3;">最近几轮完整对话（≥10K tokens，≥5 条文本消息）</div>
+  </div>
+</div>
+</div>
+</section>
+
+<footer>
+  Claude Code Compression Mechanisms &mdash; Source Code Analysis<br>
+  基于实际源码 source/src/services/compact/ 分析 &mdash; 2026-05
+</footer>
+
+</div>
+<script>
+// Make diagrams collapsible via <details>/<summary>
+document.querySelectorAll('.mermaid-wrap, .diagram').forEach(el => {
+  const cap = el.querySelector('.mermaid-caption, .stack-label');
+  const text = cap ? cap.textContent.trim() : '图表';
+  if (cap) cap.style.display = 'none';
+  const d = document.createElement('details');
+  d.open = true;
+  d.className = 'diag' + (el.classList.contains('wide') ? ' wide' : '');
+  const s = document.createElement('summary');
+  s.textContent = text;
+  el.parentNode.insertBefore(d, el);
+  d.appendChild(s);
+  d.appendChild(el);
+});
+</script>
+</body>
+</html>
